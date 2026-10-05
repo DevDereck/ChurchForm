@@ -43,76 +43,50 @@ function fetch_url(string $url, int $timeout = 8) {
   return false;
 }
 
-function parse_feed_entries(string $xml): array {
-  $entries = [];
-  $feed = @simplexml_load_string($xml);
-  if (!$feed) return $entries;
-  $namespaces = $feed->getNamespaces(true);
-  foreach ($feed->entry as $entry) {
-    $yt = $entry->children($namespaces['yt'] ?? '');
-    $videoId = (string)($yt->videoId ?? '');
-    $title = (string)($entry->title ?? '');
-    $publishedAt = (string)($entry->published ?? '');
-    if ($videoId) {
-      $entries[] = ['videoId' => $videoId, 'title' => $title, 'publishedAt' => $publishedAt];
-    }
-  }
-  return $entries;
-}
-
 function get_video_flags(string $videoId): array {
   $watchUrl = "https://www.youtube.com/watch?v={$videoId}";
   $html = fetch_url($watchUrl, 6);
-  if (!$html) return ['isLive' => false, 'isUpcoming' => false];
-  $isLive = preg_match('/"isLive":true/', $html) || preg_match('/"isLiveContent":true/', $html);
-  $isUpcoming = preg_match('/"isUpcoming":true/', $html);
-  return ['isLive' => $isLive, 'isUpcoming' => $isUpcoming];
+  if (!$html) return ['isLive' => false, 'isUpcoming' => false, 'isUnknown' => true, 'title' => ''];
+  $isLive = preg_match('/"isLive"\s*:\s*true/', $html);
+  $isUpcoming = preg_match('/"isUpcoming"\s*:\s*true/', $html);
+  $title = '';
+  if (preg_match('/<meta name="title" content="([^"]+)"/', $html, $match)) {
+    $title = html_entity_decode($match[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+  }
+  return ['isLive' => $isLive, 'isUpcoming' => $isUpcoming, 'isUnknown' => false, 'title' => $title];
 }
 
-$feedUrl = "https://www.youtube.com/feeds/videos.xml?channel_id={$channelId}";
-$xml = fetch_url($feedUrl, 8);
-
-if (!$xml) {
-  $proxy = 'https://api.allorigins.win/get?url=' . urlencode($feedUrl);
-  $wrapped = fetch_url($proxy, 8);
-  if ($wrapped) {
-    $json = json_decode($wrapped, true);
-    $xml = is_array($json) ? ($json['contents'] ?? '') : '';
+$entries = [];
+if (strncmp($channelId, 'UC', 2) === 0) {
+  $uploadsPlaylistId = 'UU' . substr($channelId, 2);
+  $playlistUrl = 'https://www.youtube.com/playlist?list=' . urlencode($uploadsPlaylistId);
+  $playlistHtml = fetch_url($playlistUrl, 15);
+  if ($playlistHtml && preg_match_all('/"videoId":"([A-Za-z0-9_-]{11})"/', $playlistHtml, $matches)) {
+    foreach (array_slice(array_values(array_unique($matches[1])), 0, 5) as $videoId) {
+      $entries[] = ['videoId' => $videoId, 'title' => '', 'publishedAt' => ''];
+    }
   }
 }
 
-if (!$xml) {
-  // Fallback adicional por si allorigins está bloqueado
-  $proxy = 'https://r.jina.ai/http://www.youtube.com/feeds/videos.xml?channel_id=' . urlencode($channelId);
-  $xml = fetch_url($proxy, 8);
-}
-
-if (!$xml) {
-  send_json(['error' => 'youtube feed unavailable'], 200);
-}
-
-$entries = parse_feed_entries($xml);
 if (!count($entries)) {
-  send_json(['error' => 'video not found'], 200);
+  send_json(['error' => 'uploads playlist unavailable'], 200);
 }
 
 $inspect = array_slice($entries, 0, 5);
-$firstLive = null;
+$latestCompleted = null;
 foreach ($inspect as $entry) {
   $flags = get_video_flags($entry['videoId']);
-  if ($flags['isUpcoming']) {
+  if ($flags['isLive'] || $flags['isUpcoming'] || $flags['isUnknown']) {
     continue;
   }
-  if ($flags['isLive'] && !$firstLive) {
-    $firstLive = ['entry' => $entry, 'flags' => $flags];
-    continue;
-  }
+  $latestCompleted = array_merge($entry, [
+    'title' => $entry['title'] ?: $flags['title'],
+  ]);
+  break;
 }
 
-if ($firstLive) {
-  send_json(array_merge(['channelId' => $channelId, 'source' => 'live'], $firstLive['entry']), 200);
+if ($latestCompleted) {
+  send_json(array_merge(['channelId' => $channelId, 'source' => 'uploads-playlist'], $latestCompleted), 200);
 }
 
-// Si no hay live activo, devolvemos el stream/archivo más reciente del canal.
-$fallback = $entries[0];
-send_json(array_merge(['channelId' => $channelId, 'source' => 'latest-stream'], $fallback), 200);
+send_json(['error' => 'completed video not found'], 200);

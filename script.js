@@ -1957,99 +1957,39 @@ function initScrollReveal() {
   });
 }
 
-// ==========================================
-// Cargar automáticamente el último video de YouTube
-// ==========================================
+async function updateLatestArchivedStream() {
+  const poster = document.querySelector('.video-player__poster');
+  if (!poster) return;
 
-/**
- * Obtiene el último video del canal de YouTube automáticamente con caché y reintentos.
- */
-const YT_CHANNEL_ID = 'UC_8F7KKQ47MDJYko_CvRq2w';
-const YT_LIVE_EMBED = `https://www.youtube.com/embed/live_stream?channel=${YT_CHANNEL_ID}&rel=0`;
-let lastVideoCache = { id: null, ts: 0 };
-
-async function updateLatestVideo() {
-  const iframe = document.querySelector('.video-player iframe');
-  if (!iframe) return;
-
-  const setVideo = (videoIdOrUrl) => {
-    if (!videoIdOrUrl) return false;
-    const newSrc = videoIdOrUrl.startsWith('http')
-      ? videoIdOrUrl
-      : `https://www.youtube.com/embed/${videoIdOrUrl}`;
-    if (iframe.src && iframe.src === newSrc) return false;
-    iframe.src = newSrc;
-    lastVideoCache = { id: videoIdOrUrl, ts: Date.now() };
-    return true;
-  };
-
-  // Usa el último video/stream válido mientras intenta actualizar
-  if (lastVideoCache.id && Date.now() - lastVideoCache.ts < 10 * 60 * 1000) {
-    setVideo(lastVideoCache.id);
-  }
-
-  const fetchWithTimeout = async (url, ms = 4000) => {
-    const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), ms);
-    try {
-      return await fetch(url, { signal: controller.signal, cache: 'no-store' });
-    } finally {
-      clearTimeout(t);
-    }
-  };
-
-  const tryApi = async (base) => {
-    const res = await fetchWithTimeout(`${base}/api/youtube-latest.php`, 5000);
-    if (!res.ok) throw new Error('api failed');
-    const payload = await res.json();
-    if (payload?.videoId) {
-      setVideo(payload.videoId);
-      return true;
-    }
-    throw new Error('api empty');
-  };
-
-  const tryRss = async () => {
-    // Jina ai entrega texto plano con CORS permitido
-    const rssViaJina = `https://r.jina.ai/http://www.youtube.com/feeds/videos.xml?channel_id=${YT_CHANNEL_ID}`;
-    const res = await fetchWithTimeout(rssViaJina, 6000);
-    if (!res.ok) throw new Error('rss failed');
-    const text = await res.text();
-    const match = text.match(/<yt:videoId>([^<]+)<\/yt:videoId>/);
-    if (match?.[1]) {
-      setVideo(match[1]);
-      return true;
-    }
-    throw new Error('rss empty');
-  };
-
-  const bases = [API_URL, window.location.origin].filter(Boolean);
-  for (const base of bases) {
-    try {
-      if (await tryApi(base)) return;
-    } catch (e) {
-      // Intenta siguiente estrategia
-    }
-  }
-
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 45000);
   try {
-    if (await tryRss()) return;
-  } catch (e) {
-    // Si todo falla, queda el caché previo si existía
-  }
+    const response = await fetch(`${API_URL}/api/youtube-latest.php`, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    if (!response.ok) return;
 
-  // Si nada responde, no forzamos un live stream inexistente.
-  // Dejamos el último video/stream cargado en caché si existe.
-  if (lastVideoCache.id && Date.now() - lastVideoCache.ts < 10 * 60 * 1000) {
-    setVideo(lastVideoCache.id);
+    const video = await response.json();
+    if (!/^[A-Za-z0-9_-]{11}$/.test(video?.videoId || '')) return;
+
+    const title = video.title || 'Última transmisión archivada';
+    const image = poster.querySelector('img');
+    poster.href = `https://www.youtube.com/watch?v=${video.videoId}`;
+    poster.setAttribute('aria-label', `Ver ${title} en YouTube`);
+    image.src = `https://i.ytimg.com/vi/${video.videoId}/hqdefault.jpg`;
+    image.alt = `Miniatura de ${title}`;
+    poster.querySelector('.video-player__title').textContent = title;
+  } catch (error) {
+    // Conserva la miniatura inicial si el servidor o YouTube no responde.
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
 function onDomReady() {
-  updateLatestVideo();
-  if (document.querySelector('.video-player iframe')) {
-    window.setInterval(updateLatestVideo, 60 * 1000);
-  }
+  updateLatestArchivedStream();
+  window.setInterval(updateLatestArchivedStream, 5 * 60 * 1000);
   initScrollReveal();
   initCheckin();
   initAsistencia();
@@ -2064,31 +2004,12 @@ function onDomReady() {
   }
 }
 
-// Dispara el fetch del video lo antes posible, incluso antes de DOMContentLoaded
-function primeVideoEarly(attempts = 5, delay = 300) {
-  let tries = 0;
-  const tick = () => {
-    tries += 1;
-    updateLatestVideo();
-    if (tries < attempts) {
-      setTimeout(tick, delay);
-    }
-  };
-  tick();
-}
-
 // Cargar automáticamente al abrir la página
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', onDomReady);
 } else {
   onDomReady();
 }
-
-// Arranca la obtención de video inmediatamente, por si el DOM ya tiene el iframe
-primeVideoEarly();
-
-// Reintentos frecuentes: cada 5 minutos refresca el video
-setInterval(updateLatestVideo, 300000);
 
 /* ═══════════════ Lightbox for worship gallery ═══════════════ */
 (function () {
